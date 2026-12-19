@@ -1176,3 +1176,982 @@
 
     function formatMins12(totalMins) {
       const h24 = Math.floor(
+      const h24 = Math.floor(totalMins / 60);
+      const mins = totalMins % 60;
+      const period = h24 >= 12 ? "م" : "ص";
+      const h12 = h24 % 12 || 12;
+      return `${String(h12).padStart(2, "0")}:${String(mins).padStart(2, "0")} ${period}`;
+    }
+
+    function formatClock(totalMins) {
+      const h = Math.floor(totalMins / 60);
+      const m = totalMins % 60;
+      return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+    }
+
+    function getCurrentCity() {
+      return CITIES.find(c => c.id === state.settings.cityId) || CITIES[0];
+    }
+
+    function getLocation() {
+      const city = getCurrentCity();
+      return state.settings.customLocation || {
+        lat: city.lat,
+        lng: city.lng,
+        name: city.name,
+        tz: city.tz
+      };
+    }
+
+    function getPrayerData(date = new Date()) {
+      const loc = getLocation();
+      const tz = getTzOffsetHours(date, loc.tz || "Africa/Cairo");
+      return computePrayerTimes(
+        date,
+        loc.lat,
+        loc.lng,
+        tz,
+        state.settings.method,
+        state.settings.madhhab
+      );
+    }
+
+    function getNextPrayer(prayers, now = new Date()) {
+      const current = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
+      const actual = prayers.filter(p => p.key !== "sunrise");
+      let next = actual.find(p => p.minutes > current);
+
+      if (!next) {
+        const tomorrow = new Date(now);
+        tomorrow.setDate(tomorrow.getDate() + 1);
+        const nextDay = getPrayerData(tomorrow);
+        next = { ...nextDay.find(p => p.key === "fajr"), tomorrow: true };
+      }
+
+      return next;
+    }
+
+    function renderPrayerList() {
+      const prayers = getPrayerData();
+      const next = getNextPrayer(prayers);
+      const container = document.getElementById("prayerList");
+
+      container.innerHTML = prayers.map(p => `
+        <div class="prayer-row ${p.key === next.key && !next.tomorrow ? "next" : ""}">
+          <div class="prayer-name-wrap">
+            <span class="prayer-dot"></span>
+            <div>
+              <div class="prayer-name">${p.name}</div>
+              <div class="prayer-sub">${p.sub}</div>
+            </div>
+          </div>
+          <div class="prayer-time">${formatMins12(p.minutes)}</div>
+        </div>
+      `).join("");
+
+      document.getElementById("nextPrayerName").textContent = next.name;
+      document.getElementById("heroCityDisplay").textContent =
+        getLocation().name || getCurrentCity().name;
+      document.getElementById("headerCityName").textContent =
+        getCurrentCity().short;
+      document.getElementById("heroMethodDisplay").textContent =
+        `${METHODS[state.settings.method]?.label || METHODS.EGYPTIAN.label} • ${state.settings.madhhab === "HANAFI" ? "الحنفي" : "الشافعي"}`;
+
+      document.getElementById("heroAdhanStatus").textContent =
+        state.settings.notifications ? "التنبيهات مفعّلة" : "التنبيهات متوقفة";
+
+      updateCountdown();
+    }
+
+    function updateCountdown() {
+      const prayers = getPrayerData();
+      const next = getNextPrayer(prayers);
+      const now = new Date();
+
+      let target = new Date(now);
+      target.setHours(Math.floor(next.minutes / 60), next.minutes % 60, 0, 0);
+
+      if (next.tomorrow) target.setDate(target.getDate() + 1);
+
+      let diff = Math.max(0, Math.floor((target - now) / 1000));
+      const h = Math.floor(diff / 3600);
+      const m = Math.floor((diff % 3600) / 60);
+      const s = diff % 60;
+
+      document.getElementById("nextPrayerCountdown").textContent =
+        `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+
+      document.getElementById("currentClock").textContent =
+        now.toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" });
+
+      document.getElementById("gregDateDisplay").textContent =
+        now.toLocaleDateString("ar-EG", {
+          weekday: "long",
+          day: "numeric",
+          month: "long",
+          year: "numeric"
+        });
+
+      try {
+        document.getElementById("hijriDateDisplay").textContent =
+          new Intl.DateTimeFormat("ar-SA-u-ca-islamic", {
+            day: "numeric",
+            month: "long",
+            year: "numeric"
+          }).format(now);
+      } catch {
+        document.getElementById("hijriDateDisplay").textContent = "";
+      }
+    }
+
+    // ====== LOCATION & SETTINGS ======
+
+    function populateCitySelect() {
+      const select = document.getElementById("citySelect");
+      select.innerHTML = CITIES.map(c =>
+        `<option value="${c.id}">${c.name}</option>`
+      ).join("");
+      select.value = state.settings.cityId;
+    }
+
+    function syncSettingsUI() {
+      document.getElementById("methodSelect").value = state.settings.method;
+      document.getElementById("madhhabSelect").value = state.settings.madhhab;
+      document.getElementById("notifToggle").checked = !!state.settings.notifications;
+      document.getElementById("reciterSelect").value = state.settings.reciterId;
+    }
+
+    function onCitySelectChange() {
+      state.settings.cityId = document.getElementById("citySelect").value;
+      state.settings.customLocation = null;
+      saveSettings();
+      renderPrayerList();
+      calculateQibla();
+      showToast("تم تغيير المدينة");
+    }
+
+    function saveSettingsFromUI() {
+      state.settings.method = document.getElementById("methodSelect").value;
+      state.settings.madhhab = document.getElementById("madhhabSelect").value;
+      saveSettings();
+      renderPrayerList();
+      showToast("تم حفظ الإعدادات");
+    }
+
+    function detectGPS() {
+      if (!navigator.geolocation) {
+        showToast("تحديد الموقع غير مدعوم على هذا الجهاز");
+        return;
+      }
+
+      showToast("جارٍ تحديد موقعك...");
+
+      navigator.geolocation.getCurrentPosition(
+        position => {
+          const lat = position.coords.latitude;
+          const lng = position.coords.longitude;
+
+          state.settings.customLocation = {
+            lat,
+            lng,
+            name: "موقعي الحالي",
+            tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "Africa/Cairo"
+          };
+
+          saveSettings();
+          renderPrayerList();
+          calculateQibla();
+          showToast("تم تحديد موقعك بنجاح");
+        },
+        error => {
+          showToast(
+            error.code === 1
+              ? "يرجى السماح للتطبيق باستخدام الموقع"
+              : "تعذر تحديد الموقع، تحقق من GPS"
+          );
+        },
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }
+      );
+    }
+
+    // ====== QIBLA ======
+
+    function calculateQibla() {
+      const loc = getLocation();
+      const lat1 = d2r(loc.lat);
+      const lat2 = d2r(KAABA.lat);
+      const deltaLng = d2r(KAABA.lng - loc.lng);
+
+      const y = Math.sin(deltaLng);
+      const x =
+        Math.cos(lat1) * Math.tan(lat2) -
+        Math.sin(lat1) * Math.cos(deltaLng);
+
+      const angle = fixAngle(r2d(Math.atan2(y, x)));
+      state.qiblaAngle = angle;
+
+      const R = 6371;
+      const dLat = lat2 - lat1;
+      const dLng = deltaLng;
+
+      const a =
+        Math.sin(dLat / 2) ** 2 +
+        Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) ** 2;
+
+      const distance = 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+
+      document.getElementById("qiblaAngleVal").textContent =
+        `${angle.toFixed(1)}°`;
+
+      document.getElementById("qiblaDistVal").textContent =
+        `${Math.round(distance).toLocaleString("ar-EG")} كم`;
+
+      updateCompassNeedle();
+    }
+
+    function updateCompassNeedle() {
+      const heading = state.compassHeading || 0;
+      const rotation = state.qiblaAngle - heading;
+
+      document.getElementById("qiblaNeedleGroup")
+        .setAttribute("transform", `rotate(${rotation} 120 120)`);
+    }
+
+    async function enableCompass() {
+      try {
+        if (
+          typeof DeviceOrientationEvent !== "undefined" &&
+          typeof DeviceOrientationEvent.requestPermission === "function"
+        ) {
+          const permission = await DeviceOrientationEvent.requestPermission();
+          if (permission !== "granted") {
+            showToast("لم يتم السماح باستخدام مستشعر البوصلة");
+            return;
+          }
+        }
+
+        window.addEventListener("deviceorientation", handleOrientation, true);
+        showToast("تم طلب تفعيل مستشعر البوصلة");
+      } catch {
+        showToast("تعذر تشغيل مستشعر البوصلة");
+      }
+    }
+
+    function handleOrientation(event) {
+      let heading = null;
+
+      if (typeof event.webkitCompassHeading === "number") {
+        heading = event.webkitCompassHeading;
+      } else if (typeof event.alpha === "number") {
+        heading = 360 - event.alpha;
+      }
+
+      if (heading === null) return;
+
+      state.compassHeading = heading;
+      document.getElementById("sensorStatusBadge").textContent =
+        "المستشعر يعمل";
+
+      updateCompassNeedle();
+    }
+
+    // ====== NAVIGATION ======
+
+    function switchTab(tab) {
+      document.querySelectorAll(".view").forEach(view =>
+        view.classList.remove("active")
+      );
+
+      document.getElementById(`view-${tab}`).classList.add("active");
+
+      document.querySelectorAll(".nav-btn").forEach(btn =>
+        btn.classList.toggle("active", btn.dataset.tab === tab)
+      );
+
+      if (tab === "qibla") calculateQibla();
+      if (tab === "quran" && !state.surahs.length) loadSurahs();
+      if (tab === "adhkar" && !state.adhkarCats.length) loadDefaultAdhkar();
+    }
+
+    // ====== QURAN INDEX ======
+
+    async function loadSurahs() {
+      const container = document.getElementById("surahList");
+      container.innerHTML = '<p class="muted-note">جارٍ تحميل فهرس القرآن...</p>';
+
+      try {
+        const response = await fetch("https://api.alquran.cloud/v1/surah");
+        if (!response.ok) throw new Error("Network error");
+
+        const data = await response.json();
+        if (data.code !== 200) throw new Error("Invalid response");
+
+        state.surahs = data.data;
+        renderSurahList();
+        populateReciters();
+        document.getElementById("resumePageSpan").textContent =
+          state.currentPage;
+      } catch {
+        container.innerHTML =
+          '<p class="muted-note">تعذر تحميل الفهرس. تحقق من اتصال الإنترنت ثم أعد فتح الصفحة.</p>';
+      }
+    }
+
+    function renderSurahList() {
+      const container = document.getElementById("surahList");
+      const query = document.getElementById("surahSearch").value.trim();
+
+      if (!state.surahs.length) return;
+
+      const filtered = state.surahs.filter(s =>
+        s.name.includes(query) ||
+        s.englishName.toLowerCase().includes(query.toLowerCase()) ||
+        String(s.number) === query
+      );
+
+      container.innerHTML = filtered.map(s => `
+        <div class="surah-item" onclick="openSurah(${s.number})">
+          <div class="prayer-name-wrap">
+            <div class="surah-num">${s.number}</div>
+            <div>
+              <div class="prayer-name">${s.name}</div>
+              <div class="prayer-sub">
+                ${s.revelationType === "Meccan" ? "مكية" : "مدنية"}
+                • ${s.numberOfAyahs} آية
+              </div>
+            </div>
+          </div>
+          <span class="surah-page-pill">
+            صفحة ${SURAH_START_PAGES[s.number - 1]}
+          </span>
+        </div>
+      `).join("") || '<p class="muted-note">لا توجد نتائج مطابقة.</p>';
+    }
+
+    async function openSurah(number) {
+      const page = SURAH_START_PAGES[number - 1];
+      if (!page) return;
+      state.audioSurah = number;
+      state.settings.audioSurah = number;
+      saveSettings();
+      updatePlayerSurah();
+      await openMushafPage(page);
+    }
+
+    function closeSurahReader() {
+      document.getElementById("quranReaderMode").style.display = "none";
+      document.getElementById("quranListMode").style.display = "block";
+    }
+
+    // ====== MUSHAF READER ======
+
+    async function getMushafPage(page) {
+      const cacheKey = `mushaf_page_${page}`;
+      const cached = await dbGet(cacheKey);
+      if (cached) return cached;
+
+      const response = await fetch(
+        `https://api.alquran.cloud/v1/page/${page}/quran-uthmani`
+      );
+
+      if (!response.ok) throw new Error("Page download failed");
+
+      const json = await response.json();
+      if (json.code !== 200) throw new Error("Invalid Quran page");
+
+      const ayahs = json.data.ayahs;
+      await dbSet(cacheKey, ayahs);
+      return ayahs;
+    }
+
+    async function openMushafPage(page) {
+      page = Math.max(1, Math.min(604, Number(page) || 1));
+
+      state.currentPage = page;
+      state.settings.lastPage = page;
+      saveSettings();
+
+      document.getElementById("quranListMode").style.display = "none";
+      document.getElementById("quranReaderMode").style.display = "block";
+
+      const content = document.getElementById("mushafPageContent");
+      content.innerHTML = '<p class="muted-note">جارٍ تحميل الصفحة...</p>';
+
+      document.getElementById("pageJumpInput").value = page;
+      document.getElementById("pageTopNumber").textContent =
+        `صفحة ${page} من ٦٠٤`;
+      document.getElementById("pageTopJuz").textContent =
+        `الجزء ${Math.ceil(page / 20)}`;
+      document.getElementById("mushafJuzIndicator").textContent =
+        `الجزء ${Math.ceil(page / 20)}`;
+
+      document.getElementById("prevPageBtn").disabled = page === 1;
+      document.getElementById("nextPageBtn").disabled = page === 604;
+
+      try {
+        const ayahs = await getMushafPage(page);
+        renderMushafContent(ayahs);
+      } catch {
+        content.innerHTML =
+          '<p class="muted-note">تعذر تحميل الصفحة. تحقق من الإنترنت وحاول مرة أخرى.</p>';
+      }
+
+      if (state.surahs.length) {
+        const firstSurah = state.surahs.find(s =>
+          s.number === (ayahsSafeSurahNumber(page))
+        );
+        if (firstSurah) {
+          document.getElementById("mushafSurahIndicator").textContent =
+            firstSurah.name;
+          document.getElementById("pageTopSurahName").textContent =
+            firstSurah.name;
+        }
+      }
+
+      document.getElementById("resumePageSpan").textContent = page;
+    }
+
+    function ayahsSafeSurahNumber(page) {
+      let result = 1;
+      for (let i = 0; i < SURAH_START_PAGES.length; i++) {
+        if (SURAH_START_PAGES[i] <= page) result = i + 1;
+        else break;
+      }
+      return result;
+    }
+
+    function renderMushafContent(ayahs) {
+      const container = document.getElementById("mushafPageContent");
+      let html = '<div class="quran-text">';
+
+      ayahs.forEach((ayah, index) => {
+        if (ayah.numberInSurah === 1 && ayah.surah.number !== 1 &&
+            ayah.surah.number !== 9) {
+          html += `
+            </div>
+            <div class="surah-ornate-banner">${ayah.surah.name}</div>
+            <div class="quran-basmala">بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ</div>
+            <div class="quran-text">
+          `;
+        } else if (index === 0 && ayah.surah.number === 1) {
+          html += `<div class="surah-ornate-banner">${ayah.surah.name}</div>`;
+        }
+
+        html += `
+          ${ayah.text}
+          <span class="ayah-num">${ayah.numberInSurah}</span>
+        `;
+      });
+
+      html += "</div>";
+      container.innerHTML = html;
+    }
+
+    function changeMushafPage(direction) {
+      openMushafPage(state.currentPage + direction);
+    }
+
+    function jumpToPageInput() {
+      const value = Number(document.getElementById("pageJumpInput").value);
+      if (!Number.isInteger(value) || value < 1 || value > 604) {
+        showToast("رقم الصفحة يجب أن يكون من 1 إلى 604");
+        document.getElementById("pageJumpInput").value =
+          state.currentPage;
+        return;
+      }
+      openMushafPage(value);
+    }
+
+    // ====== QURAN AUDIO PLAYER ======
+
+    function populateReciters() {
+      const select = document.getElementById("reciterSelect");
+      select.innerHTML = RECITERS.map(r =>
+        `<option value="${r.id}">${r.name}</option>`
+      ).join("");
+      select.value = state.settings.reciterId;
+    }
+
+    function getCurrentReciter() {
+      return RECITERS.find(r =>
+        r.id === state.settings.reciterId
+      ) || RECITERS[0];
+    }
+
+    function getAudioUrl(surahNumber) {
+      const number = String(surahNumber).padStart(3, "0");
+      return `${getCurrentReciter().base}${number}.mp3`;
+    }
+
+    function updatePlayerSurah() {
+      const surah = state.surahs.find(s =>
+        s.number === state.audioSurah
+      );
+      document.getElementById("playerSurahBadge").textContent =
+        surah ? surah.name : `السورة ${state.audioSurah}`;
+    }
+
+    function onReciterChange() {
+      state.settings.reciterId =
+        document.getElementById("reciterSelect").value;
+      saveSettings();
+
+      const audio = document.getElementById("quranAudio");
+      audio.pause();
+      audio.src = "";
+      updateAudioUI(false);
+      showToast("تم تغيير القارئ");
+    }
+
+    function updateAudioUI(playing) {
+      const btn = document.getElementById("playPauseBtn");
+      document.getElementById("playIconSvg").innerHTML = playing
+        ? '<path d="M6 5h4v14H6zM14 5h4v14h-4z"/>'
+        : '<path d="M8 5v14l11-7z"/>';
+
+      btn.classList.remove("loading");
+    }
+
+    async function toggleAudioPlay() {
+      const audio = document.getElementById("quranAudio");
+
+      if (!audio.src) {
+        audio.src = getAudioUrl(state.audioSurah);
+        document.getElementById("audioStatusText").textContent =
+          "جارٍ تحميل التلاوة...";
+      }
+
+      if (audio.paused) {
+        try {
+          await audio.play();
+          updateAudioUI(true);
+          document.getElementById("audioStatusText").textContent =
+            "التلاوة تعمل الآن";
+        } catch {
+          showToast("تعذر تشغيل التلاوة. تحقق من اتصال الإنترنت.");
+          document.getElementById("audioStatusText").textContent =
+            "تعذر التشغيل";
+        }
+      } else {
+        audio.pause();
+        updateAudioUI(false);
+        document.getElementById("audioStatusText").textContent =
+          "تم إيقاف التلاوة";
+      }
+    }
+
+    function stepAudioSurah(direction) {
+      state.audioSurah = Math.max(
+        1,
+        Math.min(114, state.audioSurah + direction)
+      );
+
+      state.settings.audioSurah = state.audioSurah;
+      saveSettings();
+
+      const audio = document.getElementById("quranAudio");
+      audio.pause();
+      audio.src = "";
+
+      updatePlayerSurah();
+      updateAudioUI(false);
+    }
+
+    function seekAudio(value) {
+      const audio = document.getElementById("quranAudio");
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        audio.currentTime = audio.duration * Number(value) / 100;
+      }
+    }
+
+    function formatAudioTime(seconds) {
+      if (!Number.isFinite(seconds)) return "00:00";
+      const m = Math.floor(seconds / 60);
+      const s = Math.floor(seconds % 60);
+      return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+    }
+
+    function setupAudioEvents() {
+      const audio = document.getElementById("quranAudio");
+
+      audio.addEventListener("timeupdate", () => {
+        document.getElementById("audioCurrentTime").textContent =
+          formatAudioTime(audio.currentTime);
+
+        document.getElementById("audioSeekBar").value =
+          audio.duration ? audio.currentTime / audio.duration * 100 : 0;
+      });
+
+      audio.addEventListener("loadedmetadata", () => {
+        document.getElementById("audioDuration").textContent =
+          formatAudioTime(audio.duration);
+      });
+
+      audio.addEventListener("ended", () => {
+        updateAudioUI(false);
+        document.getElementById("audioStatusText").textContent =
+          "انتهت التلاوة";
+      });
+
+      audio.addEventListener("error", () => {
+        updateAudioUI(false);
+        document.getElementById("audioStatusText").textContent =
+          "تعذر تحميل الملف الصوتي";
+      });
+    }
+
+    async function cacheCurrentSurahAudio() {
+      showToast("ميزة الحفظ تحتاج إلى اختبار دعم التخزين على جهازك.");
+    }
+
+    // ====== ADHKAR ======
+
+    const DEFAULT_ADHKAR = [
+      {
+        category: "أذكار الصباح",
+        items: [
+          {
+            text: "أَصْبَحْنَا وَأَصْبَحَ الْمُلْكُ لِلَّهِ، وَالْحَمْدُ لِلَّهِ، لَا إِلَهَ إِلَّا اللَّهُ وَحْدَهُ لَا شَرِيكَ لَهُ.",
+            count: 1
+          },
+          {
+            text: "اللَّهُمَّ بِكَ أَصْبَحْنَا، وَبِكَ أَمْسَيْنَا، وَبِكَ نَحْيَا، وَبِكَ نَمُوتُ، وَإِلَيْكَ النُّشُورُ.",
+            count: 1
+          },
+          {
+            text: "سُبْحَانَ اللَّهِ وَبِحَمْدِهِ.",
+            count: 100
+          },
+          {
+            text: "قُلْ هُوَ اللَّهُ أَحَدٌ، اللَّهُ الصَّمَدُ، لَمْ يَلِدْ وَلَمْ يُولَدْ، وَلَمْ يَكُنْ لَهُ كُفُوًا أَحَدٌ.",
+            count: 3
+          },
+          {
+            text: "قُلْ أَعُوذُ بِرَبِّ الْفَلَقِ، مِنْ شَرِّ مَا خَلَقَ، وَمِنْ شَرِّ غَاسِقٍ إِذَا وَقَبَ، وَمِنْ شَرِّ النَّفَّاثَاتِ فِي الْعُقَدِ، وَمِنْ شَرِّ حَاسِدٍ إِذَا حَسَدَ.",
+            count: 3
+          },
+          {
+            text: "قُلْ أَعُوذُ بِرَبِّ النَّاسِ، مَلِكِ النَّاسِ، إِلَٰهِ النَّاسِ، مِنْ شَرِّ الْوَسْوَاسِ الْخَنَّاسِ، الَّذِي يُوَسْوِسُ فِي صُدُورِ النَّاسِ، مِنَ الْجِنَّةِ وَالنَّاسِ.",
+            count: 3
+          }
+        ]
+      },
+      {
+        category: "أذكار المساء",
+        items: [
+          {
+            text: "أَمْسَيْنَا وَأَمْسَى الْمُلْكُ لِلَّهِ، وَالْحَمْدُ لِلَّهِ، لَا إِلَهَ إِلَّا اللَّهُ وَحْدَهُ لَا شَرِيكَ لَهُ.",
+            count: 1
+          },
+          {
+            text: "اللَّهُمَّ بِكَ أَمْسَيْنَا، وَبِكَ أَصْبَحْنَا، وَبِكَ نَحْيَا، وَبِكَ نَمُوتُ، وَإِلَيْكَ الْمَصِيرُ.",
+            count: 1
+          },
+          {
+            text: "أَسْتَغْفِرُ اللَّهَ وَأَتُوبُ إِلَيْهِ.",
+            count: 100
+          },
+          {
+            text: "سُبْحَانَ اللَّهِ وَبِحَمْدِهِ.",
+            count: 100
+          }
+        ]
+      },
+      {
+        category: "أذكار النوم",
+        items: [
+          {
+            text: "بِاسْمِكَ اللَّهُمَّ أَمُوتُ وَأَحْيَا.",
+            count: 1
+          },
+          {
+            text: "سُبْحَانَ اللَّهِ.",
+            count: 33
+          },
+          {
+            text: "الْحَمْدُ لِلَّهِ.",
+            count: 33
+          },
+          {
+            text: "اللَّهُ أَكْبَرُ.",
+            count: 34
+          }
+        ]
+      },
+      {
+        category: "أذكار متنوعة",
+        items: [
+          {
+            text: "لَا إِلَهَ إِلَّا اللَّهُ وَحْدَهُ لَا شَرِيكَ لَهُ، لَهُ الْمُلْكُ وَلَهُ الْحَمْدُ، وَهُوَ عَلَى كُلِّ شَيْءٍ قَدِيرٌ.",
+            count: 100
+          },
+          {
+            text: "أَسْتَغْفِرُ اللَّهَ وَأَتُوبُ إِلَيْهِ.",
+            count: 100
+          }
+        ]
+      }
+    ];
+
+    function loadDefaultAdhkar() {
+      state.adhkarCats = DEFAULT_ADHKAR;
+      renderAdhkarCategories();
+      renderAdhkarItems();
+    }
+
+    function renderAdhkarCategories() {
+      const container = document.getElementById("adhkarCats");
+
+      container.innerHTML = state.adhkarCats.map((cat, index) => `
+        <button class="chip ${index === state.activeAdhkarCatIndex ? "active" : ""}"
+          onclick="selectAdhkarCategory(${index})">
+          ${cat.category}
+        </button>
+      `).join("");
+    }
+
+    function selectAdhkarCategory(index) {
+      state.activeAdhkarCatIndex = index;
+      renderAdhkarCategories();
+      renderAdhkarItems();
+    }
+
+    function renderAdhkarItems() {
+      const container = document.getElementById("adhkarItems");
+      const category = state.adhkarCats[state.activeAdhkarCatIndex];
+
+      if (!category) {
+        container.innerHTML = "";
+        return;
+      }
+
+      container.innerHTML = category.items.map((item, index) => {
+        const id = `${state.activeAdhkarCatIndex}_${index}`;
+        const count = state.adhkarCounts[id] || 0;
+        const done = count >= item.count;
+
+        return `
+          <div class="dhikr-card ${done ? "done" : ""}">
+            <span class="dhikr-card-badge">${category.category}</span>
+            <div class="dhikr-text">${escapeHTML(item.text)}</div>
+            <div class="dhikr-footer">
+              <button class="count-btn" onclick="countDhikr('${id}', ${item.count})">
+                ${done ? "اكتمل الذكر ✓" : `تسبيح • ${count} / ${item.count}`}
+              </button>
+              <button class="icon-btn" onclick="resetDhikr('${id}')">إعادة</button>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function countDhikr(id, max) {
+      const current = state.adhkarCounts[id] || 0;
+      if (current >= max) return;
+
+      state.adhkarCounts[id] = current + 1;
+      localStorage.setItem(
+        "meqat_adhkar_counts",
+        JSON.stringify(state.adhkarCounts)
+      );
+      renderAdhkarItems();
+    }
+
+    function resetDhikr(id) {
+      state.adhkarCounts[id] = 0;
+      localStorage.setItem(
+        "meqat_adhkar_counts",
+        JSON.stringify(state.adhkarCounts)
+      );
+      renderAdhkarItems();
+    }
+
+    function escapeHTML(value) {
+      return String(value).replace(/[&<>"']/g, char => ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;"
+      })[char]);
+    }
+
+    function importAdhkarFile(event) {
+      const file = event.target.files?.[0];
+      if (!file) return;
+
+      const reader = new FileReader();
+
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(reader.result);
+
+          if (!Array.isArray(parsed)) {
+            throw new Error("Invalid format");
+          }
+
+          const valid = parsed.every(cat =>
+            cat &&
+            typeof cat.category === "string" &&
+            Array.isArray(cat.items) &&
+            cat.items.every(item =>
+              typeof item.text === "string" &&
+              Number.isInteger(item.count) &&
+              item.count > 0
+            )
+          );
+
+          if (!valid) throw new Error("Invalid data");
+
+          state.adhkarCats = parsed;
+          state.activeAdhkarCatIndex = 0;
+          renderAdhkarCategories();
+          renderAdhkarItems();
+          showToast("تم استيراد الأذكار بنجاح");
+        } catch {
+          showToast("ملف JSON غير صالح أو تنسيقه غير صحيح");
+        }
+
+        event.target.value = "";
+      };
+
+      reader.readAsText(file, "UTF-8");
+    }
+
+    // ====== NOTIFICATIONS ======
+
+    async function onNotifToggle() {
+      const enabled = document.getElementById("notifToggle").checked;
+
+      if (enabled && !("Notification" in window)) {
+        state.settings.notifications = false;
+        document.getElementById("notifToggle").checked = false;
+        showToast("الإشعارات غير مدعومة في هذا المتصفح");
+        return;
+      }
+
+      if (enabled && Notification.permission !== "granted") {
+        const permission = await Notification.requestPermission();
+
+        if (permission !== "granted") {
+          state.settings.notifications = false;
+          document.getElementById("notifToggle").checked = false;
+          showToast("لم يتم السماح بالإشعارات");
+          return;
+        }
+      }
+
+      state.settings.notifications = enabled;
+      saveSettings();
+      renderPrayerList();
+
+      showToast(enabled ? "تم تفعيل التنبيهات" : "تم إيقاف التنبيهات");
+    }
+
+    function testAdhanNow() {
+      if (!("Notification" in window)) {
+        showToast("الإشعارات غير مدعومة");
+        return;
+      }
+
+      if (Notification.permission !== "granted") {
+        showToast("فعّل إذن الإشعارات أولًا");
+        return;
+      }
+
+      new Notification("مِيقات | تذكير بالصلاة", {
+        body: "حي على الصلاة، حي على الفلاح.",
+        icon: ""
+      });
+
+      showToast("تم إرسال إشعار تجريبي");
+    }
+
+    let lastNotificationKey = "";
+
+    function checkPrayerNotifications() {
+      if (!state.settings.notifications) return;
+      if (!("Notification" in window)) return;
+      if (Notification.permission !== "granted") return;
+
+      const prayers = getPrayerData();
+      const now = new Date();
+      const current = now.getHours() * 60 + now.getMinutes();
+
+      const prayer = prayers.find(p =>
+        p.key !== "sunrise" && p.minutes === current
+      );
+
+      if (!prayer) return;
+
+      const key = `${now.toDateString()}_${prayer.key}`;
+      if (lastNotificationKey === key) return;
+
+      lastNotificationKey = key;
+
+      new Notification(`حان الآن موعد صلاة ${prayer.name}`, {
+        body: "مِيقات | رفيقك إلى الصلاة"
+      });
+    }
+
+    // تنبيه داخل الصفحة فقط أثناء عملها.
+    // لا يضمن هذا تشغيل الإشعار بعد إغلاق الصفحة أو قتل التطبيق.
+
+    // ====== CONTACT ======
+
+    function openWhatsApp(event) {
+      event.preventDefault();
+
+      if (!WHATSAPP_NUMBER) {
+        showToast("لم تتم إضافة رقم واتساب المطور بعد");
+        return;
+      }
+
+      const url = `https://wa.me/${WHATSAPP_NUMBER}`;
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+
+    // ====== INITIALIZATION ======
+
+    function initializeApp() {
+      try {
+        const savedCounts = localStorage.getItem("meqat_adhkar_counts");
+        if (savedCounts) state.adhkarCounts = JSON.parse(savedCounts);
+      } catch {
+        state.adhkarCounts = {};
+      }
+
+      applyTheme();
+      populateCitySelect();
+      syncSettingsUI();
+      populateReciters();
+      setupAudioEvents();
+
+      renderPrayerList();
+      calculateQibla();
+
+      if (!state.surahs.length) loadSurahs();
+      loadDefaultAdhkar();
+
+      updatePlayerSurah();
+
+      setInterval(() => {
+        updateCountdown();
+        checkPrayerNotifications();
+      }, 1000);
+
+      window.addEventListener("focus", () => {
+        renderPrayerList();
+      });
+
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) {
+          renderPrayerList();
+        }
+      });
+    }
+
+    document.addEventListener("DOMContentLoaded", initializeApp);
+  </script>
+</body>
+</html>
